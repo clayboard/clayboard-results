@@ -46,6 +46,10 @@ MAX_PARTS_SHOWN = 50
 MAX_DEFECTS_SHOWN = 30
 MAX_NUMBER = 1e9                 # anything bigger is not a real score, minute count or edge count
 
+CRITERIA = (("proportions", "Proportions"), ("real_parts", "Real parts"), ("depth", "Depth"),
+            ("surface", "Surface"), ("features", "Features"), ("completeness", "Completeness"))
+MAX_SERIES = 8                   # one colour per run in a pack chart; more runs fold out of the chart (cards stay)
+
 GRADING_NAME = re.compile(r"grading/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.json")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -252,7 +256,9 @@ def _grading_facts(doc) -> dict:
         named = as_dict(call).get("defects")
         kinds.append(sorted({k[:MAX_TEXT * 8] for k in named if isinstance(k, str)})[:100]
                      if isinstance(named, list) else [])
-    return {"overall": score(as_dict(doc.get("result")).get("overall")), "calls": kinds}
+    sc = as_dict(as_dict(doc.get("result")).get("scores"))
+    criteria = {k: score(sc.get(k)) for k, _ in CRITERIA if score(sc.get(k)) is not None}
+    return {"overall": score(as_dict(doc.get("result")).get("overall")), "calls": kinds, "criteria": criteria}
 
 
 def _make_run(run, manifest, grading: dict, names: list[str], sha256: str, glbs=frozenset()) -> dict:
@@ -280,6 +286,13 @@ def _make_run(run, manifest, grading: dict, names: list[str], sha256: str, glbs=
         for kinds in facts["calls"]:
             for label in {text(k) for k in kinds} - {None}:
                 defects[label] = defects.get(label, 0) + 1
+    crit_sum: dict[str, list[float]] = {}
+    for r in rows:
+        facts = grading.get(f"grading/{r['part']}.json")
+        if r["counted"] and r["score"] is not None and facts:
+            for k, v in facts.get("criteria", {}).items():
+                crit_sum.setdefault(k, []).append(v)
+    criteria = [(label, round(sum(crit_sum[k]) / len(crit_sum[k]), 1)) for k, label in CRITERIA if k in crit_sum]
     has_files = bool(glbs)
     started = run.get("started") if isinstance(run.get("started"), str) else ""
     made = as_dict(manifest.get("made_with"))
@@ -292,7 +305,7 @@ def _make_run(run, manifest, grading: dict, names: list[str], sha256: str, glbs=
             "bench": text(made.get("clayboard_version")),
             # rounded to what the page shows: a difference nobody can see never decides a position
             "overall": round(sum(counted) / len(counted), 1) if counted else None,
-            "parts": rows, "defects": sorted(defects.items(), key=lambda kv: (-kv[1], kv[0])),
+            "parts": rows, "criteria": criteria, "defects": sorted(defects.items(), key=lambda kv: (-kv[1], kv[0])),
             "scorecard_only": not has_files}
 
 
@@ -314,7 +327,23 @@ def load_verified(path) -> set[tuple[str, str]]:
 
 # ---------------------------------------------------------------- page
 
-CSS = """
+CSS = """:root{--s0:#2a78d6;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--s6:#008300;--s7:#6250d6;
+--s8:#e34948}
+@media (prefers-color-scheme:dark){:root{--s0:#3987e5;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;
+--s5:#d55181;--s6:#0ca30c;--s7:#9085e9;--s8:#e66767}}
+.fig{margin:12px 0 4px}.fig figcaption{font-size:13px;font-weight:600;margin:0 0 4px}
+.fig.small{max-width:480px}.chart{width:100%;height:auto;display:block;font:12px system-ui,sans-serif}
+.chart .grid{stroke:var(--line);stroke-width:1}.chart .tick{fill:var(--mut);font-size:11px}
+.chart .lab{fill:var(--fg)}.chart .val{fill:var(--fg);font-weight:600}.chart .hit{fill:transparent}
+.chart g:hover .val{text-decoration:underline}
+.s0{fill:var(--s0)}.s1{fill:var(--s1)}.s2{fill:var(--s2)}.s3{fill:var(--s3)}.s4{fill:var(--s4)}.s5{fill:var(--s5)}
+.s6{fill:var(--s6)}.s7{fill:var(--s7)}.s8{fill:var(--s8)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;margin:0 0 6px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.k{display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--s1)}
+.k.s2{background:var(--s2)}.k.s3{background:var(--s3)}.k.s4{background:var(--s4)}.k.s5{background:var(--s5)}
+.k.s6{background:var(--s6)}.k.s7{background:var(--s7)}.k.s8{background:var(--s8)}
+@media (forced-colors:active){.chart path,.chart rect:not(.hit){fill:CanvasText}}
 :root{--bg:#fff;--fg:#111;--mut:#5f5f5f;--line:#ddd;--card:#f6f6f6;--err:#b3261e}
 @media (prefers-color-scheme:dark){:root{--bg:#0d0d0d;--fg:#ececec;--mut:#a0a0a0;--line:#2c2c2c;--card:#161616;
 --err:#f2867c}}
@@ -342,6 +371,107 @@ INTRO = ("Each run below is one AI building 3D parts from photos, graded 0 to 10
          "Verified runs were re-checked by the maintainer. The two lists are never ranked together. "
          "Runs are ranked per exam pack, and only when every part of the run has a score backed by its files. "
          "A failed part counts 0. One part ranks nothing: compare runs only across many parts and many runs.")
+
+
+# ---------------------------------------------------------------- charts (inline SVG, no scripts)
+
+CH_W, CH_LABEL, CH_PAD = 720, 120, 44        # viewBox width, left label column, right room for the value
+SMALL_W = 480                                 # the criteria chart: drawn 1:1 in its 480 px column
+BAR, BAR_GAP, ROW_GAP = 14, 2, 14            # bar thickness, surface gap between a part's bars, gap between parts
+
+
+def _x(v: float, w: int = CH_W) -> float:
+    return CH_LABEL + (w - CH_LABEL - CH_PAD) * max(0.0, min(10.0, v)) / 10.0
+
+
+def _bar(y: float, v: float, cls: str, tip: str, w: int = CH_W) -> str:
+    """A horizontal bar from 0: square at the baseline, 4 px rounded data end. Its tooltip is the SVG title, on a
+    hit target as wide as the plot."""
+    x0, x1 = _x(0, w), _x(v, w)
+    rr = min(4.0, (x1 - x0) / 2, BAR / 2)
+    if x1 - x0 <= 0.5:
+        shape = f'<rect class="{cls}" x="{x0:.1f}" y="{y:.1f}" width="1" height="{BAR}"/>'
+    else:
+        shape = (f'<path class="{cls}" d="M{x0:.1f},{y:.1f}H{x1 - rr:.1f}Q{x1:.1f},{y:.1f} {x1:.1f},{y + rr:.1f}'
+                 f'V{y + BAR - rr:.1f}Q{x1:.1f},{y + BAR:.1f} {x1 - rr:.1f},{y + BAR:.1f}H{x0:.1f}Z"/>')
+    return (f'<g><title>{tip}</title><rect class="hit" x="{x0:.1f}" y="{y - BAR_GAP / 2:.1f}" '
+            f'width="{w - CH_LABEL:.1f}" height="{BAR + BAR_GAP}"/>{shape}'
+            f'<text class="val" x="{x1 + 6:.1f}" y="{y + BAR - 3:.1f}">{fmt(v)}</text></g>')
+
+
+def _axis(top: float, bottom: float, w: int = CH_W) -> str:
+    out = []
+    for v in (0, 2, 4, 6, 8, 10):
+        x = _x(v, w)
+        out.append(f'<line class="grid" x1="{x:.1f}" y1="{top:.1f}" x2="{x:.1f}" y2="{bottom:.1f}"/>'
+                   f'<text class="tick" x="{x:.1f}" y="{bottom + 14:.1f}" text-anchor="middle">{v}</text>')
+    return "".join(out)
+
+
+def _svg(height: float, label: str, inner: str, w: int = CH_W) -> str:
+    return (f'<svg class="chart" viewBox="0 0 {w} {height:.0f}" role="img" aria-label="{e(label)}">'
+            f"{inner}</svg>")
+
+
+def _pack_chart(runs: list[dict]) -> str:
+    """Score per part, one bar per ranked run of this pack (colour = that run's place in the ranking). The run
+    cards below carry every number as a table."""
+    series = runs[:MAX_SERIES]
+    names = []
+    for r in series:
+        name = r["model"] or r["contestant"] or r["run_label"] or "run"
+        names.append(f"{name} ({r['date']})" if sum(1 for q in series if q["model"] == r["model"]) > 1 else name)
+    parts: list[str] = []
+    for r in series:
+        for p in r["parts"][:MAX_PARTS_SHOWN]:
+            if p["part"] and p["part"] not in parts:
+                parts.append(p["part"])
+    if not parts:
+        return ""
+    band = len(series) * BAR + (len(series) - 1) * BAR_GAP
+    top, body = 6, []
+    y = top
+    for part in parts:
+        body.append(f'<text class="lab" x="{CH_LABEL - 8}" y="{y + band / 2 + 4:.1f}" text-anchor="end">'
+                    f"{e(part)}</text>")
+        for i, r in enumerate(series):
+            row = next((p for p in r["parts"] if p["part"] == part), None)
+            by = y + i * (BAR + BAR_GAP)
+            if row is None or row["score"] is None:
+                body.append(f'<text class="tick" x="{_x(0) + 4:.1f}" y="{by + BAR - 3:.1f}">'
+                            f"{e(names[i])}: no score</text>")
+                continue
+            body.append(_bar(by, row["score"], f"s{i + 1}", e(f"{names[i]}, {part}: {fmt(row['score'])} / 10")))
+        y += band + ROW_GAP
+    bottom = y - ROW_GAP + 4
+    legend = ""
+    if len(series) > 1:
+        legend = ('<p class="legend">' + "".join(
+            f'<span><i class="k s{i + 1}"></i>{e(n)} &middot; overall {fmt(r["overall"])}</span>'
+            for i, (n, r) in enumerate(zip(names, series))) + "</p>")
+    more = (f'<p class="muted">{len(runs) - MAX_SERIES} more runs are listed below, not drawn.</p>'
+            if len(runs) > MAX_SERIES else "")
+    title = "Score by part, 0 to 10" + ("" if len(series) > 1 else f": {e(names[0])}")
+    return (f'<figure class="fig"><figcaption>{title}</figcaption>{legend}'
+            f'{_svg(bottom + 20, "Score by part for each run of this pack", _axis(top - 2, bottom) + "".join(body))}'
+            f"{more}</figure>")
+
+
+def _criteria_chart(r: dict) -> str:
+    """What the judges scored, averaged over the run's counted parts. One series: no legend, neutral ink."""
+    crit = r.get("criteria") or []
+    if not crit:
+        return ""
+    top, body = 4, []
+    y = top
+    for label, v in crit:
+        body.append(f'<text class="lab" x="{CH_LABEL - 8}" y="{y + BAR - 3:.1f}" text-anchor="end">{e(label)}</text>')
+        body.append(_bar(y, v, "s0", e(f"{label}: {fmt(v)} / 10"), SMALL_W))
+        y += BAR + 10
+    bottom = y - 6
+    return ('<figure class="fig small"><figcaption>What the judges scored, averaged over its parts</figcaption>'
+            f'{_svg(bottom + 20, "Judge criteria averages for this run", _axis(top - 2, bottom, SMALL_W) + "".join(body), SMALL_W)}'
+            "</figure>")
 
 
 def _run_card(r: dict, pos) -> str:
@@ -377,7 +507,7 @@ def _run_card(r: dict, pos) -> str:
         defects = '<p class="defects muted">Judges found: none listed</p>'
     return (f'<article><div class="head">{pos_html}<h3>{e(r["run_label"])}</h3>{label}'
             f'<span class="overall">Overall {fmt(r["overall"])}</span></div>'
-            f'<p class="meta">{" &middot; ".join(meta)}</p>{table}{defects}</article>')
+            f'<p class="meta">{" &middot; ".join(meta)}</p>{table}{_criteria_chart(r)}{defects}</article>')
 
 
 def _board(runs: list[dict]) -> str:
@@ -395,6 +525,7 @@ def _board(runs: list[dict]) -> str:
             group, pos, last, n = pack_key(r), 0, None, 0
             mark = f" (fingerprint {e(r['pack_sha'])})" if r.get("pack_sha") else " (no fingerprint given)"
             out.append(f'<p class="pack">Pack: {e(r["pack"])}{mark}</p>')
+            out.append(_pack_chart([q for q in ranked if pack_key(q) == group]))
         n += 1
         if r["overall"] != last:
             pos, last = n, r["overall"]

@@ -113,7 +113,7 @@ def test_sorted_by_overall_descending(tmp_path):
         make_zip(tmp_path / "runs" / f"{rid}.zip", run_doc(rid, parts={
             "p": {"status": "done", "grade": {"status": "graded", "overall": score}}}))
     com = section(build(tmp_path), "community")
-    assert com.index("high") < com.index("mid") < com.index("low")
+    assert com.index("<h3>high") < com.index("<h3>mid") < com.index("<h3>low")
 
 
 def test_scorecard_only_is_listed_but_not_ranked(tmp_path):
@@ -319,3 +319,39 @@ def test_the_bench_version_from_the_export_record_is_shown_and_escaped(tmp_path)
     make_zip(tmp_path / "runs" / "b.zip", run=run_doc(run_id="2026-11-12-older-export"))   # no made_with: no label
     page = build(tmp_path)
     assert page.count("Clayboard 0.1.0&lt;b&gt;") == 1 and "0.1.0<b>" not in page
+
+
+# ---------------------------------------------------------------- charts
+
+def _two_models(tmp_path):
+    for rid, model, a, b in (("run-a", "model-a", 7.0, 4.0), ("run-b", "model-b", 5.0, 6.0)):
+        make_zip(tmp_path / "runs" / f"{rid}.zip", run_doc(rid, model=model, parts={
+            "wheel": {"status": "done", "grade": {"status": "graded", "overall": a}},
+            "hood": {"status": "done", "grade": {"status": "graded", "overall": b}}}))
+    return section(build(tmp_path), "community")
+
+
+def test_pack_chart_draws_one_bar_per_run_per_part(tmp_path):
+    com = _two_models(tmp_path)
+    assert com.count('<svg class="chart"') >= 1
+    assert "model-a, wheel: 7.0 / 10" in com and "model-b, hood: 6.0 / 10" in com
+    assert 'class="s1"' in com and 'class="s2"' in com           # colour follows the ranked run
+    assert "overall 5.5" in com                                  # legend names each run with its overall
+
+
+def test_charts_are_static_and_escaped(tmp_path):
+    make_zip(tmp_path / "runs" / "x.zip", run_doc("run-x", model="<b>evil</b>", parts={
+        "<i>p</i>": {"status": "done", "grade": {"status": "graded", "overall": 5.0}}}))
+    page = build(tmp_path)
+    assert "<script" not in page and "<b>evil" not in page and "<i>p</i>" not in page
+
+
+def test_criteria_chart_averages_the_judge_scores(tmp_path):
+    run = run_doc("run-c", parts={"a": {"status": "done", "grade": {"status": "graded", "overall": 6.0}},
+                                  "b": {"status": "done", "grade": {"status": "graded", "overall": 4.0}}})
+    grading = {p: {**grade_doc(p, overall=s), "result": {"status": "graded", "overall": s,
+                                                          "scores": {"depth": s, "surface": s + 1, "junk": 9}}}
+               for p, s in (("a", 6.0), ("b", 4.0))}
+    make_zip(tmp_path / "runs" / "c.zip", run, grading=grading)
+    com = section(build(tmp_path), "community")
+    assert "Depth: 5.0 / 10" in com and "Surface: 6.0 / 10" in com and "junk" not in com
