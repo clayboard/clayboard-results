@@ -333,7 +333,7 @@ def _two_models(tmp_path):
 
 def test_pack_chart_draws_one_bar_per_run_per_part(tmp_path):
     com = _two_models(tmp_path)
-    assert com.count('<svg class="chart"') >= 1
+    assert com.count('<svg class="chart wide"') == 1 and com.count('<svg class="chart narrow"') == 1
     assert "model-a, wheel: 7.0 / 10" in com and "model-b, hood: 6.0 / 10" in com
     assert 'class="s1"' in com and 'class="s2"' in com           # colour follows the ranked run
     assert "overall 5.5" in com                                  # legend names each run with its overall

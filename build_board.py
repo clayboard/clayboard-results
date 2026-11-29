@@ -48,6 +48,14 @@ MAX_NUMBER = 1e9                 # anything bigger is not a real score, minute c
 
 CRITERIA = (("proportions", "Proportions"), ("real_parts", "Real parts"), ("depth", "Depth"),
             ("surface", "Surface"), ("features", "Features"), ("completeness", "Completeness"))
+PACK_NAMES = {           # plain names for the packs the project ships; any other pack shows its id
+    "real-v1": "Real parts: 5 hard aftermarket car parts from the sellers' photos",
+    "starter-v1": "Starter: 1 simple part (a wheel spacer), to check that everything works",
+}
+MODEL_NAMES = {          # plain names for known builders; anything else shows as submitted
+    "claude-fable-5-2": "Claude Fable 5.2", "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5", "gpt-6.2-astra": "GPT-6.2 Astra (Codex)",
+}
 MAX_SERIES = 8                   # one colour per run in a pack chart; more runs fold out of the chart (cards stay)
 
 GRADING_NAME = re.compile(r"grading/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.json")
@@ -327,7 +335,22 @@ def load_verified(path) -> set[tuple[str, str]]:
 
 # ---------------------------------------------------------------- page
 
-CSS = """:root{--s0:#2a78d6;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--s6:#008300;--s7:#6250d6;
+CSS = """.chart.narrow{display:none}
+@media (max-width:600px){.chart.wide{display:none}.chart.narrow{display:block}.lb .opt{display:none}
+table.lb td.barcell{width:64px}table.lb .mini{width:60px}table.lb{font-size:14px}}
+h3.pack{font-size:17px;margin:22px 0 2px;word-break:normal}.packid{font-size:12px;font-weight:400;color:var(--mut)}
+.lead{font-size:17px;margin:0 0 6px}.rules{margin:0 0 8px;font-size:14px}.rules ul{margin:6px 0;padding-left:20px}
+details>summary{cursor:pointer}.rules>summary,#not-shown summary{color:var(--mut)}
+details.run{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0}
+details.run>summary{list-style:none}details.run>summary::-webkit-details-marker{display:none}
+details.run>summary .head::after{content:"Show";margin-left:8px;font-size:12px;color:var(--mut)}
+details.run[open]>summary .head::after{content:"Hide"}
+table.lb{font-size:15px;margin:6px 0 4px}table.lb td{padding:6px 10px 6px 0}.lb .rank{color:var(--mut);width:24px}
+.lb .who{font-weight:600}.lb .big{font-weight:700;font-size:17px}.barcell{width:110px}
+.mini{width:100px;height:10px;display:block}.mini .track{fill:var(--line)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.hint{font-size:13px;color:var(--mut);margin:14px 0 0}
+:root{--s0:#2a78d6;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--s6:#008300;--s7:#6250d6;
 --s8:#e34948}
 @media (prefers-color-scheme:dark){:root{--s0:#3987e5;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;
 --s5:#d55181;--s6:#0ca30c;--s7:#9085e9;--s8:#e66767}}
@@ -365,6 +388,14 @@ th{color:var(--mut);font-weight:500}.n{text-align:right}.err{color:var(--err)}
 ul.refused{padding-left:18px}ul.refused li{word-break:break-all}
 """
 
+LEAD = ("An AI builds a real car part in Blender from the seller's photos. Blind AI judges score the part "
+        "from 0 to 10. Higher is better.")
+RULES = ("Scores come from each submitter's own PC and their own judges.",
+         "Community runs are checked by no one. Verified runs were re-checked by the maintainer; the two lists are "
+         "never ranked together.",
+         "Runs are ranked per exam pack, and only when every part of the run has a score backed by its files.",
+         "A failed part counts 0.",
+         "One part ranks nothing: compare runs only across many parts and many runs.")
 INTRO = ("Each run below is one AI building 3D parts from photos, graded 0 to 10 by blind AI judges. "
          "Scores come from each submitter's own PC and their own judges. "
          "Community runs are not checked by anyone. "
@@ -376,6 +407,7 @@ INTRO = ("Each run below is one AI building 3D parts from photos, graded 0 to 10
 # ---------------------------------------------------------------- charts (inline SVG, no scripts)
 
 CH_W, CH_LABEL, CH_PAD = 720, 120, 44        # viewBox width, left label column, right room for the value
+PHONE_W = 360                                 # the phone copy of a pack chart, drawn 1:1 on a 390 px screen
 SMALL_W = 480                                 # the criteria chart: drawn 1:1 in its 480 px column
 BAR, BAR_GAP, ROW_GAP = 14, 2, 14            # bar thickness, surface gap between a part's bars, gap between parts
 
@@ -414,20 +446,32 @@ def _svg(height: float, label: str, inner: str, w: int = CH_W) -> str:
 
 
 def _pack_chart(runs: list[dict]) -> str:
+    """The wide copy for desktop and a narrow copy drawn 1:1 on a phone (CSS shows one), so text stays readable."""
+    wide = _pack_svg(runs, CH_W)
+    return _join(wide, _pack_svg(runs, PHONE_W)) if wide else ""
+
+
+def _join(wide, narrow) -> str:
+    (head, w_svg, more), (_, n_svg, _) = wide, narrow
+    return (head + w_svg.replace('<svg class="chart"', '<svg class="chart wide"', 1)
+            + n_svg.replace('<svg class="chart"', '<svg class="chart narrow"', 1) + more + "</figure>")
+
+
+def _pack_svg(runs: list[dict], w: int):
     """Score per part, one bar per ranked run of this pack (colour = that run's place in the ranking). The run
     cards below carry every number as a table."""
     series = runs[:MAX_SERIES]
     names = []
     for r in series:
-        name = r["model"] or r["contestant"] or r["run_label"] or "run"
-        names.append(f"{name} ({r['date']})" if sum(1 for q in series if q["model"] == r["model"]) > 1 else name)
+        name = _who(r)
+        names.append(f"{name} ({r['date']})" if sum(1 for q in series if _who(q) == name) > 1 else name)
     parts: list[str] = []
     for r in series:
         for p in r["parts"][:MAX_PARTS_SHOWN]:
             if p["part"] and p["part"] not in parts:
                 parts.append(p["part"])
     if not parts:
-        return ""
+        return None
     band = len(series) * BAR + (len(series) - 1) * BAR_GAP
     top, body = 6, []
     y = top
@@ -438,10 +482,10 @@ def _pack_chart(runs: list[dict]) -> str:
             row = next((p for p in r["parts"] if p["part"] == part), None)
             by = y + i * (BAR + BAR_GAP)
             if row is None or row["score"] is None:
-                body.append(f'<text class="tick" x="{_x(0) + 4:.1f}" y="{by + BAR - 3:.1f}">'
+                body.append(f'<text class="tick" x="{_x(0, w) + 4:.1f}" y="{by + BAR - 3:.1f}">'
                             f"{e(names[i])}: no score</text>")
                 continue
-            body.append(_bar(by, row["score"], f"s{i + 1}", e(f"{names[i]}, {part}: {fmt(row['score'])} / 10")))
+            body.append(_bar(by, row["score"], f"s{i + 1}", e(f"{names[i]}, {part}: {fmt(row['score'])} / 10"), w))
         y += band + ROW_GAP
     bottom = y - ROW_GAP + 4
     legend = ""
@@ -452,9 +496,8 @@ def _pack_chart(runs: list[dict]) -> str:
     more = (f'<p class="muted">{len(runs) - MAX_SERIES} more runs are listed below, not drawn.</p>'
             if len(runs) > MAX_SERIES else "")
     title = "Score by part, 0 to 10" + ("" if len(series) > 1 else f": {e(names[0])}")
-    return (f'<figure class="fig"><figcaption>{title}</figcaption>{legend}'
-            f'{_svg(bottom + 20, "Score by part for each run of this pack", _axis(top - 2, bottom) + "".join(body))}'
-            f"{more}</figure>")
+    svg = _svg(bottom + 20, "Score by part for each run of this pack", _axis(top - 2, bottom, w) + "".join(body), w)
+    return (f'<figure class="fig"><figcaption>{title}</figcaption>{legend}', svg, more)
 
 
 def _criteria_chart(r: dict) -> str:
@@ -472,6 +515,37 @@ def _criteria_chart(r: dict) -> str:
     return ('<figure class="fig small"><figcaption>What the judges scored, averaged over its parts</figcaption>'
             f'{_svg(bottom + 20, "Judge criteria averages for this run", _axis(top - 2, bottom, SMALL_W) + "".join(body), SMALL_W)}'
             "</figure>")
+
+
+def _who(r: dict) -> str:
+    raw = r["model"] or r["contestant"] or r["run_label"] or "run"
+    return MODEL_NAMES.get(raw, raw)
+
+
+def _mini_bar(v) -> str:
+    if v is None:
+        return ""
+    w = 100 * max(0.0, min(10.0, v)) / 10
+    return (f'<svg class="mini" viewBox="0 0 100 10" aria-hidden="true"><rect class="track" width="100" height="10" '
+            f'rx="2"/><rect class="s0" width="{w:.1f}" height="10" rx="2"/></svg>')
+
+
+def _leaderboard(runs: list[dict]) -> str:
+    """The skim view: one line per ranked run of a pack."""
+    rows = []
+    pos, last = 0, None
+    for n, r in enumerate(runs, 1):
+        if r["overall"] != last:
+            pos, last = n, r["overall"]
+        done = sum(1 for q in r["parts"] if q["counted"])
+        tag = "Verified" if r.get("verified") else "Self-reported"
+        rows.append(f'<tr><td class="n rank">{pos}</td><td class="who">{e(_who(r))}</td>'
+                    f'<td class="n big">{fmt(r["overall"])}</td><td class="barcell">{_mini_bar(r["overall"])}</td>'
+                    f'<td class="n">{done}/{len(r["parts"])}</td><td class="opt">{e(r["date"])}</td>'
+                    f'<td class="opt"><span class="tag">{tag}</span></td></tr>')
+    return ('<div class="wrap"><table class="lb"><thead><tr><th class="n">#</th><th>AI</th><th class="n">Score</th>'
+            '<th><span class="sr">bar</span></th><th class="n">Parts</th><th class="opt">Date</th><th class="opt"></th></tr></thead><tbody>'
+            + "".join(rows) + "</tbody></table></div>")
 
 
 def _run_card(r: dict, pos) -> str:
@@ -505,9 +579,9 @@ def _run_card(r: dict, pos) -> str:
         defects = f'<p class="defects">Judges found: {shown}</p>'
     else:
         defects = '<p class="defects muted">Judges found: none listed</p>'
-    return (f'<article><div class="head">{pos_html}<h3>{e(r["run_label"])}</h3>{label}'
-            f'<span class="overall">Overall {fmt(r["overall"])}</span></div>'
-            f'<p class="meta">{" &middot; ".join(meta)}</p>{table}{_criteria_chart(r)}{defects}</article>')
+    return (f'<details class="run"><summary><div class="head">{pos_html}<h3>{e(r["run_label"])}</h3>{label}'
+            f'<span class="overall">Overall {fmt(r["overall"])}</span></div></summary>'
+            f'<p class="meta">{" &middot; ".join(meta)}</p>{table}{_criteria_chart(r)}{defects}</details>')
 
 
 def _board(runs: list[dict]) -> str:
@@ -523,9 +597,15 @@ def _board(runs: list[dict]) -> str:
     for r in ranked:
         if pack_key(r) != group:
             group, pos, last, n = pack_key(r), 0, None, 0
-            mark = f" (fingerprint {e(r['pack_sha'])})" if r.get("pack_sha") else " (no fingerprint given)"
-            out.append(f'<p class="pack">Pack: {e(r["pack"])}{mark}</p>')
-            out.append(_pack_chart([q for q in ranked if pack_key(q) == group]))
+            mark = f"fingerprint {e(r['pack_sha'])}" if r.get("pack_sha") else "no fingerprint given"
+            plain = PACK_NAMES.get(r["pack"] or "")
+            name = e(plain) if plain else f"Pack: {e(r['pack'])}"
+            out.append(f'<h3 class="pack">{name} <span class="packid">{e(r["pack"])}, {mark}</span></h3>')
+            members = [q for q in ranked if pack_key(q) == group]
+            out.append(_leaderboard(members))
+            out.append(_pack_chart(members))
+            out.append('<p class="hint">Each run in full (every part, what the judges scored, what they '
+                       'found wrong):</p>')
         n += 1
         if r["overall"] != last:
             pos, last = n, r["overall"]
@@ -539,18 +619,20 @@ def _board(runs: list[dict]) -> str:
 def render_page(verified: list[dict], community: list[dict], refused: list[tuple[str, str]]) -> str:
     not_shown = ('<ul class="refused">' + "".join(f"<li>{e(text(n) or '-')}: {e(why)}</li>" for n, why in refused)
                  + "</ul>") if refused else '<p class="muted">Nothing was refused.</p>'
+    rules = "".join(f"<li>{e(x)}</li>" for x in RULES)
+    verified_html = (_board(verified) if verified else '<p class="muted">No verified runs yet.</p>')
     body = ("<h1>Clayboard results</h1>"
-            f'<p class="muted">{INTRO}</p>'
-            '<section id="verified"><h2>Verified</h2>'
-            '<p class="muted">Re-checked by the maintainer: the zip matches the one that was checked.</p>'
-            f"{_board(verified)}</section>"
+            f'<p class="lead">{e(LEAD)}</p>'
+            f'<details class="rules"><summary>How scoring works</summary><ul>{rules}</ul></details>'
             '<section id="community"><h2>Community</h2>'
             '<p class="muted">Self-reported: shown as submitted, checked by no one. '
             'A scorecard with no part files is listed but not ranked.</p>'
             f"{_board(community)}</section>"
-            '<section id="not-shown"><h2>Not shown</h2>'
-            '<p class="muted">Zips that were refused, and why.</p>'
-            f"{not_shown}</section>"
+            '<section id="verified"><h2>Verified</h2>'
+            '<p class="muted">Re-checked by the maintainer: the zip matches the one that was checked.</p>'
+            f"{verified_html}</section>"
+            '<section id="not-shown"><details><summary>Not shown: zips that were refused, and why</summary>'
+            f"{not_shown}</details></section>"
             '<p class="muted">Results are CC0. Made by AI, not for AI training.</p>')
     return ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'

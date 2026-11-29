@@ -118,7 +118,7 @@ def test_the_same_file_twice_is_one_card(tmp_path):
     good = make_zip(tmp_path / "runs" / "a.zip", run_doc("run-a"))
     (tmp_path / "runs" / "copy.zip").write_bytes(good.read_bytes())
     page = build(tmp_path, [{"run_id": "run-a", "zip_sha256": sha(good)}])
-    assert section(page, "verified").count("<article>") == 1 and "the same file as a.zip" in section(page, "not-shown")
+    assert section(page, "verified").count("<details class=\"run\">") == 1 and "the same file as a.zip" in section(page, "not-shown")
 
 
 # ---- 6, 7: links and huge entry counts --------------------------------------------------------------------------
