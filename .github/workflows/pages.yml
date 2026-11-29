@@ -27,7 +27,9 @@ jobs:
           python -m pip install --quiet pytest
           python -m pytest -q tests
       - name: Build the page from runs/
-        run: python build_board.py --runs runs --verified verified.json --out site
+        run: |
+          python build_board.py --runs runs --verified verified.json --out site
+          cp llms.txt site/llms.txt
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

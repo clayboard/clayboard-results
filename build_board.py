@@ -424,8 +424,9 @@ def render_page(verified: list[dict], community: list[dict], refused: list[tuple
     return ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="color-scheme" content="light dark">'
-            '<meta name="robots" content="noai, noimageai">'
-            f"<title>Clayboard results</title><style>{CSS}</style></head><body><main>{body}</main></body></html>\n")
+            '<meta name="description" content="Results board for Clayboard, an open benchmark that measures how well '
+            'AI coding agents build real 3D parts in Blender, graded by blind AI judges.">'
+            f"<title>Clayboard results: AI 3D modeling benchmark</title><style>{CSS}</style></head><body><main>{body}</main></body></html>\n")
 
 
 # ---------------------------------------------------------------- main

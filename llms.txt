@@ -1,0 +1,18 @@
+# Clayboard
+
+> Clayboard is a free, open-source benchmark (Apache 2.0) that measures how well an AI coding agent builds a real 3D part in Blender from reference pictures and exact millimetre sizes. It runs on the user's own PC as a Claude Code plugin. The build is rendered in plain grey "clay" and blind AI judges score it out of 10 against the exam pictures, including two views the builder never saw. This page is the public results board.
+
+Clayboard is independent and not made or endorsed by Anthropic. Today it has one exam part (a wheel spacer), runs on Windows with Blender 5.0, and uses AI judges, not people.
+
+## Docs
+- [README](https://github.com/clayboard/clayboard/blob/main/README.md): what it is, install, use, costs, limits
+- [FAQ](https://github.com/clayboard/clayboard/blob/main/FAQ.md): how it works, how it compares with BlenderWorld, Frontier3DBench, 3DCodeBench, MC-Bench and 3D Arena, what leaves your PC, why to trust a score
+
+## Install
+- `claude plugin marketplace add clayboard/clayboard`
+- `claude plugin install clayboard@clayboard`
+- Then in Claude Code: `/clayboard:doctor`, `/clayboard:run`, `/clayboard:grade`, `/clayboard:board`
+
+## Results
+- [Results board](https://clayboard.github.io/clayboard-results/): Community and Verified runs, listed separately
+- [Submit a run](https://github.com/clayboard/clayboard-results): open a pull request adding an exported zip to runs/
