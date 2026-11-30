@@ -21,6 +21,7 @@ What a zip cannot do to the ranking:
 - the verified runs are placed first, and a later zip with the same file or the same run id is refused.
 """
 import argparse
+import datetime
 import hashlib
 import html
 import json
@@ -56,6 +57,15 @@ MODEL_NAMES = {          # plain names for known builders; anything else shows a
     "claude-fable-5-2": "Claude Fable 5.2", "claude-opus-5-5": "Claude Opus 5.5",
     "claude-sonnet-5-5": "Claude Sonnet 5.5", "gpt-6.2-astra": "GPT-6.2 Astra (Codex)",
 }
+# Public release day of each known model, with the page that reported it on that day. A model missing here shows
+# "age unknown" and never enters the launch-week comparison. Never guess a date: add one only with a source.
+MODEL_RELEASES = {
+    "claude-fable-5-2": ("2026-11-09", "https://9to5mac.com/2026/11/09/anthropic-upgrades-claude-with-new-fable-5-2-model-details-here/"),
+    "gpt-6.2-astra": ("2026-11-17", "https://9to5mac.com/2026/11/17/openai-upgrades-chatgpt-and-codex-with-new-gpt-6-2-astra-and-sol-models/"),
+}
+LAUNCH_WEEK_DAYS = 7             # a run this many days or fewer after the model's release counts as launch week
+MIN_RUNS_TO_TELL = 3             # fewer runs than this on either side: the page says "too few runs to tell"
+POSTMORTEM_URL = "https://www.anthropic.com/engineering/a-postmortem-of-three-recent-issues"
 MAX_SERIES = 8                   # one colour per run in a pack chart; more runs fold out of the chart (cards stay)
 
 GRADING_NAME = re.compile(r"grading/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.json")
@@ -314,7 +324,27 @@ def _make_run(run, manifest, grading: dict, names: list[str], sha256: str, glbs=
             # rounded to what the page shows: a difference nobody can see never decides a position
             "overall": round(sum(counted) / len(counted), 1) if counted else None,
             "parts": rows, "criteria": criteria, "defects": sorted(defects.items(), key=lambda kv: (-kv[1], kv[0])),
-            "scorecard_only": not has_files}
+            "scorecard_only": not has_files,
+            "age_days": model_age(text(run.get("model")), started[:10] if DATE.match(started) else None)}
+
+
+def model_age(model, date) -> int | None:
+    """Days from the model's public release to the run's start day; None when either day is unknown, or the run
+    claims a day before the release (a wrong clock or a wrong model name: not evidence of anything)."""
+    rel = MODEL_RELEASES.get(model or "")
+    if not rel or not date:
+        return None
+    try:
+        days = (datetime.date.fromisoformat(date) - datetime.date.fromisoformat(rel[0])).days
+    except ValueError:
+        return None
+    return days if days >= 0 else None
+
+
+def _age_text(days) -> str:
+    if days is None:
+        return "age unknown"
+    return "launch week" if days <= LAUNCH_WEEK_DAYS else f"{days} days old"
 
 
 # ---------------------------------------------------------------- verified list
@@ -385,6 +415,7 @@ overflow:hidden}.pack{font-weight:600;margin:16px 0 0}
 th,td{padding:4px 10px 4px 0;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 th{color:var(--mut);font-weight:500}.n{text-align:right}.err{color:var(--err)}
 .defects{font-size:13px;margin:8px 0 0;word-break:break-word}
+.chart .band{fill:var(--line);opacity:.5}ul.plain{padding-left:18px;margin:4px 0 10px}
 ul.refused{padding-left:18px}ul.refused li{word-break:break-all}
 """
 
@@ -542,9 +573,10 @@ def _leaderboard(runs: list[dict]) -> str:
         rows.append(f'<tr><td class="n rank">{pos}</td><td class="who">{e(_who(r))}</td>'
                     f'<td class="n big">{fmt(r["overall"])}</td><td class="barcell">{_mini_bar(r["overall"])}</td>'
                     f'<td class="n">{done}/{len(r["parts"])}</td><td class="opt">{e(r["date"])}</td>'
+                    f'<td class="opt">{e(_age_text(r.get("age_days")))}</td>'
                     f'<td class="opt"><span class="tag">{tag}</span></td></tr>')
     return ('<div class="wrap"><table class="lb"><thead><tr><th class="n">#</th><th>AI</th><th class="n">Score</th>'
-            '<th><span class="sr">bar</span></th><th class="n">Parts</th><th class="opt">Date</th><th class="opt"></th></tr></thead><tbody>'
+            '<th><span class="sr">bar</span></th><th class="n">Parts</th><th class="opt">Date</th><th class="opt">Model age</th><th class="opt"></th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>")
 
 
@@ -556,6 +588,10 @@ def _run_card(r: dict, pos) -> str:
         label += '<span class="tag">Not ranked: a part has no counted score</span>'
     pos_html = f'<span class="pos">{pos}</span>' if pos is not None else ""
     meta = [f"Builder: {e(r['model'])}", f"Date: {e(r['date'])}", f"Pack: {e(r['pack'])}"]
+    rel = MODEL_RELEASES.get(r["model"] or "")
+    age = r.get("age_days")
+    meta.append(f"Model age: {age} days after its release on {e(rel[0])}" if age is not None and rel
+                else "Model age: unknown")
     if r["grader"]:
         meta.append(f"Grader: {e(r['grader'])}")
     if r.get("bench"):
@@ -616,6 +652,120 @@ def _board(runs: list[dict]) -> str:
     return "".join(out) or '<p class="muted">No runs yet.</p>'
 
 
+# ---------------------------------------------------------------- launch week vs later
+
+LAUNCH_NOTE = ("Some people think AI models get worse a few weeks after launch. The labs say they do not quietly "
+               "weaken a model. Anthropic did publish a postmortem of infrastructure bugs that lowered answer "
+               "quality for some requests in 2025. This section only shows the scores: same pack, the model's "
+               "first 7 days against later. It says nothing until there are enough runs on both sides.")
+AGE_W, AGE_H, AGE_L, AGE_B = 720, 170, 40, 26      # score-vs-age dot chart: width, height, left and bottom room
+
+
+def _ranked(runs: list[dict]) -> list[dict]:
+    return [r for r in runs if r["overall"] is not None and not r["scorecard_only"] and r.get("complete", True)]
+
+
+def _mean_sd(xs: list[float]) -> tuple[float, float]:
+    m = sum(xs) / len(xs)
+    sd = math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else 0.0
+    return m, sd
+
+
+def launch_verdict(early: list[float], later: list[float]) -> str:
+    """Plain words for one model on one pack. A difference is called only with MIN_RUNS_TO_TELL runs on both
+    sides and a gap of more than twice its standard error; otherwise it is run-to-run noise."""
+    if len(early) < MIN_RUNS_TO_TELL or len(later) < MIN_RUNS_TO_TELL:
+        return (f"Too few runs to tell: {len(early)} in launch week, {len(later)} later. "
+                f"Needs at least {MIN_RUNS_TO_TELL} of each.")
+    (m1, s1), (m2, s2) = _mean_sd(early), _mean_sd(later)
+    diff = m2 - m1
+    se = math.sqrt(s1 ** 2 / len(early) + s2 ** 2 / len(later))
+    if abs(diff) <= 2 * se or abs(diff) < 0.05:
+        return (f"No clear difference: launch week {fmt(m1)}, later {fmt(m2)}. The gap is within normal "
+                f"run-to-run spread.")
+    way = "lower" if diff < 0 else "higher"
+    return (f"Later runs score {fmt(abs(diff))} {way} than launch week ({fmt(m2)} vs {fmt(m1)}), more than the "
+            f"normal run-to-run spread. Scores alone do not say why.")
+
+
+def _age_svg(runs: list[dict], W: int) -> str:
+    """Every ranked run of one model on one pack as a dot: across = days since release, up = overall score.
+    The launch week is shaded."""
+    pts = [(r["age_days"], r["overall"], r) for r in runs if r.get("age_days") is not None]
+    if not pts:
+        return ""
+    span = max(30, max(a for a, _, _ in pts) + 2)
+    pw, ph = W - AGE_L - 12, AGE_H - AGE_B - 8
+    def x(a): return AGE_L + pw * a / span
+    def y(s): return 8 + ph * (1 - max(0.0, min(10.0, s)) / 10)
+    out = [f'<rect class="band" x="{x(0):.1f}" y="8" width="{x(LAUNCH_WEEK_DAYS + 0.5) - x(0):.1f}" height="{ph}"/>',
+           f'<text class="tick" x="{x(0) + 4:.1f}" y="20">launch week</text>']
+    for s in (0, 5, 10):
+        out.append(f'<line class="grid" x1="{AGE_L}" y1="{y(s):.1f}" x2="{W - 12}" y2="{y(s):.1f}"/>'
+                   f'<text class="tick" x="{AGE_L - 6}" y="{y(s) + 4:.1f}" text-anchor="end">{s}</text>')
+    step = (7 if W > 500 else 14) if span <= 70 else 30
+    for a in range(0, span + 1, step):
+        out.append(f'<text class="tick" x="{x(a):.1f}" y="{AGE_H - 8}" text-anchor="middle">{a}</text>')
+    for a, s, r in pts:
+        out.append(f'<g><title>{e(r["run_label"])}: {fmt(s)} / 10, {a} days after release</title>'
+                   f'<circle class="s1" cx="{x(a):.1f}" cy="{y(s):.1f}" r="5"/></g>')
+    return _svg(AGE_H, "Score by model age for each run", "".join(out), W)
+
+
+def _age_chart(runs: list[dict]) -> str:
+    wide = _age_svg(runs, AGE_W)
+    if not wide:
+        return ""
+    return ('<figure class="fig"><figcaption>Each run: score (up) by days since the model came out (across)'
+            '</figcaption>' + wide.replace('<svg class="chart"', '<svg class="chart wide"', 1)
+            + _age_svg(runs, PHONE_W).replace('<svg class="chart"', '<svg class="chart narrow"', 1) + "</figure>")
+
+
+def _launch_pair(early: list[float], later: list[float]) -> str:
+    rows, y = [], 4
+    for label, xs in ((f"Launch week ({len(early)})", early), (f"Later ({len(later)})", later)):
+        rows.append(f'<text class="lab" x="{CH_LABEL - 8}" y="{y + BAR - 3:.1f}" text-anchor="end">{e(label)}</text>')
+        if xs:
+            m, _ = _mean_sd(xs)
+            rows.append(_bar(y, m, "s0", e(f"{label}: average {fmt(m)} / 10"), SMALL_W))
+        else:
+            rows.append(f'<text class="tick" x="{_x(0, SMALL_W) + 4:.1f}" y="{y + BAR - 3:.1f}">no runs yet</text>')
+        y += BAR + 10
+    return ('<figure class="fig small"><figcaption>Average score, number of runs in brackets</figcaption>'
+            + _svg(y + 14, "Launch week against later", _axis(2, y - 6, SMALL_W) + "".join(rows), SMALL_W)
+            + "</figure>")
+
+
+def _launch_section(runs: list[dict]) -> str:
+    """One block per model and pack. Verified and self-reported runs are pooled here (an average, not a ranking)."""
+    ranked = _ranked(runs)
+    groups: dict[tuple, list[dict]] = {}
+    for r in ranked:
+        groups.setdefault((_who(r), r["pack"] or "", r.get("pack_sha") or ""), []).append(r)
+    week = sorted((r for r in ranked if r.get("age_days") is not None and r["age_days"] <= LAUNCH_WEEK_DAYS),
+                  key=lambda r: (-r["overall"], r["run_id"]))
+    out = [f'<p class="muted">{e(LAUNCH_NOTE)} <a href="{e(POSTMORTEM_URL)}">The postmortem</a>.</p>']
+    if week:
+        out.append('<h3 class="pack">Runs in a model\'s first 7 days</h3><ul class="plain">' + "".join(
+            f'<li>{e(_who(r))}, {e(PACK_NAMES.get(r["pack"] or "", r["pack"]))}: {fmt(r["overall"])} '
+            f'({r["age_days"]} days after release)</li>' for r in week) + "</ul>")
+    else:
+        out.append('<p class="muted">No run so far was made in its model\'s first 7 days.</p>')
+    for (who, pack, _), rs in sorted(groups.items()):
+        early = [r["overall"] for r in rs if r.get("age_days") is not None and r["age_days"] <= LAUNCH_WEEK_DAYS]
+        later = [r["overall"] for r in rs if r.get("age_days") is not None and r["age_days"] > LAUNCH_WEEK_DAYS]
+        unknown = sum(1 for r in rs if r.get("age_days") is None)
+        out.append(f'<h3 class="pack">{e(who)} <span class="packid">{e(pack)}</span></h3>')
+        out.append(f"<p>{e(launch_verdict(early, later))}</p>")
+        if unknown:
+            out.append(f'<p class="muted">{unknown} runs have no known model release date and are left out.</p>')
+        out.append(_launch_pair(early, later) + _age_chart(rs))
+    rel = "".join(f'<li>{e(MODEL_NAMES.get(m, m))}: {e(d)} (<a href="{e(u)}">source</a>)</li>'
+                  for m, (d, u) in sorted(MODEL_RELEASES.items(), key=lambda kv: kv[1][0]))
+    out.append(f'<details class="rules"><summary>Release dates used</summary><ul>{rel}</ul></details>')
+    return "".join(out)
+
+
 def render_page(verified: list[dict], community: list[dict], refused: list[tuple[str, str]]) -> str:
     not_shown = ('<ul class="refused">' + "".join(f"<li>{e(text(n) or '-')}: {e(why)}</li>" for n, why in refused)
                  + "</ul>") if refused else '<p class="muted">Nothing was refused.</p>'
@@ -631,6 +781,8 @@ def render_page(verified: list[dict], community: list[dict], refused: list[tuple
             '<section id="verified"><h2>Verified</h2>'
             '<p class="muted">Re-checked by the maintainer: the zip matches the one that was checked.</p>'
             f"{verified_html}</section>"
+            '<section id="launch-week"><h2>Launch week vs later</h2>'
+            f"{_launch_section(verified + community)}</section>"
             '<section id="not-shown"><details><summary>Not shown: zips that were refused, and why</summary>'
             f"{not_shown}</details></section>"
             '<p class="muted">Results are CC0. Made by AI, not for AI training.</p>')

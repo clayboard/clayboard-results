@@ -289,7 +289,10 @@ def test_empty_runs_folder_gives_a_valid_page(tmp_path, capsys):
     page = build(tmp_path)
     assert page.startswith("<!doctype html>") and page.rstrip().endswith("</html>")
     assert section(page, "verified") is not None and section(page, "community") is not None
-    assert "<script" not in page.lower() and "http://" not in page and "https://" not in page
+    assert "<script" not in page.lower() and "http://" not in page and " src=" not in page.lower()
+    # plain links load nothing; the only ones allowed are the page's own fixed sources
+    allowed = {build_board.POSTMORTEM_URL} | {u for _, u in build_board.MODEL_RELEASES.values()}
+    assert set(re.findall(r'href="([^"]+)"', page)) <= allowed
     out = capsys.readouterr().out
     assert "RESULT verified=0 community=0 scorecard_only=0 refused=0" in out
 
